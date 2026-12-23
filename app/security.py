@@ -15,7 +15,7 @@ from app.models import User
 ALGORITHM = "HS256"
 
 passwords = PasswordHash.recommended()
-oauth2 = OAuth2PasswordBearer(tokenUrl="/auth/token")
+oauth2 = OAuth2PasswordBearer(tokenUrl="api/v1/auth/token")
 
 
 def hash_password(password: str) -> str:

@@ -4,7 +4,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class UserIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")       # a body with "role" gets 422
+    model_config = ConfigDict(
+        extra="forbid",                             # a body with "role" gets 422
+        json_schema_extra={"examples": [{"name": "aida", "password": "kilc-2026-pass", "display_name": "Aida"}]},
+    )
     name: str = Field(min_length=1, max_length=50)
     password: str = Field(min_length=8, max_length=128)
     display_name: str | None = None
@@ -55,6 +58,8 @@ class RoleIn(BaseModel):
 
 
 class LotIn(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"title": "Old bike", "start_price": 5000}]})
+
     title: str = Field(min_length=1, max_length=200)
     start_price: int = Field(ge=0)
 
@@ -72,6 +77,8 @@ class LotOut(BaseModel):
 
 
 class BidIn(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"amount": 6000}]})
+
     amount: int = Field(gt=0)
 
 
