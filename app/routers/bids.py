@@ -18,7 +18,7 @@ def find_lot(db: Session, lot_id: int) -> Lot:
     return lot
 
 
-@router.post("", status_code=201, response_model=BidOut)
+@router.post("", status_code=201, response_model=BidOut, responses={401: {"description": "Missing, wrong or expired access token"}, 404: {"description": "No lot with this id"}, 429: {"description": "Too many requests, wait Retry-After seconds"}})
 def create_bid(
     lot_id: int,
     body: BidIn,
@@ -26,6 +26,7 @@ def create_bid(
     tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
+    """Bid on a lot. Logged-in users; the lot owner gets a notification."""
     lot = find_lot(db, lot_id)
     bid = Bid(amount=body.amount, lot_id=lot_id, user_id=user.id)
     db.add(bid)
@@ -36,13 +37,14 @@ def create_bid(
     return bid_out(bid)
 
 
-@router.get("", response_model=list[BidOut])
+@router.get("", response_model=list[BidOut], responses={404: {"description": "No lot with this id"}})
 def list_bids(
     lot_id: int,
     limit: int = Query(20, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
+    """Bids on a lot, oldest first."""
     find_lot(db, lot_id)
     bids = db.scalars(
         select(Bid)

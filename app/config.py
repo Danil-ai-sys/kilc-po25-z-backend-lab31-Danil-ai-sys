@@ -5,6 +5,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "My API"
+    log_level: str = "INFO"
     database_url: str = "sqlite:///app.db"
     secret_key: str                       # no default: the app does not start without it
     access_token_minutes: int = 15        # short: it cannot be taken back
