@@ -14,278 +14,234 @@ fastapi dev app/main.py
 pytest
 ```
 
-<!-- lab 29 instructions below -->
+Docs: `/docs`. API addresses start with `/api/v1`; the old ones without the prefix still work. Logs are JSON lines, each with a `request_id` (level: `LOG_LEVEL`).
+
+<!-- lab 31 instructions below -->
 
 ---
 
-# Lab 29: Background tasks and rate limits
+# Lab 31: API documentation and logs
 
-Homework. Deadline: **Tue 08.12, 23:59**, the same as lab 28. Do lab 28 first.
+Homework. Deadline: **Fri 11.12, 23:59** (labs 32 and 33 too). Start from your lab 29 code.
 
-Some work is slow, and the client does not need to wait for it: the server answers first and does it after. Some requests come too often: from a bot guessing passwords, or from a script that sends a thousand actions. The server says 429 and tells the client how long to wait.
+Someone who has never seen your code opens `/docs` and understands the API: what it is for, what to send, what errors come back. And when something breaks on the server, the log says what happened and which request it was.
 
-## 0. Bring your lab 28 code here (5 min)
+## 0. Bring your lab 29 code here (5 min)
 
 - [ ] Clone this repository.
-- [ ] Copy from your lab 28 folder: `app/`, `docs/`, `migrations/`, `alembic.ini`, `service.py`, `ARCHITECTURE.md`, `requirements.txt`, `pytest.ini`, `.env.example`, `.env`.
+- [ ] Copy from your lab 29 folder: `app/`, `docs/`, `migrations/`, `alembic.ini`, `service.py`, `ARCHITECTURE.md`, `requirements.txt`, `pytest.ini`, `.env.example`, `.env`.
 - [ ] Do not copy `tests/`, `bench.py`, `conftest.py`, `make_admin.py`, `.gitignore`, `uploads/`, `.git`, `.venv` or `.db` files.
-- [ ] Copy the top part of your lab 28 README over the first 3 lines of this one.
-- [ ] Add a line `pillow` to `requirements.txt`, then `pip install -r requirements.txt`.
-- [ ] `git add .`, `git commit -m "Lab 28 code"`, `git push`. Then `git switch -c background`.
+- [ ] Copy the top part of your lab 29 README over the first 3 lines of this one.
+- [ ] `git add .`, `git commit -m "Lab 29 code"`, `git push`. Then `git switch -c docs-logs`.
 
-## Part A. A small avatar, made after the answer (25 min)
+The examples below are for the auction. Use your own words: your service, your items, your actions.
 
-A list of 50 users with full-size photos is slow to load. So the server also keeps a small copy, 64 x 64.
+## Part A. Say what the API is (20 min)
 
-- [ ] Make a new file `app/tasks.py`:
+- [ ] In `app/main.py`, give the app a version, a description and tags:
 
 ```python
-"""Work that runs after the answer has gone to the client (BackgroundTasks)."""
-from pathlib import Path
+DESCRIPTION = """
+Live auction: users open lots, others bid, and everyone watching a lot sees new bids at once.
 
-from PIL import Image
+**How to start:** `POST /api/v1/users` to sign up, then the **Authorize** button (or `POST /api/v1/auth/token`).
+Access tokens live 15 minutes; get a new pair with `POST /api/v1/auth/refresh`.
 
-SMALL = (64, 64)
+Live bids: WebSocket `/api/v1/ws/lots/{lot_id}?token=<access token>`.
+"""
 
+TAGS = [
+    {"name": "users", "description": "Sign up, your profile, password, avatar and notifications. Admins see all users."},
+    {"name": "auth", "description": "Log in, get a new token pair, log out."},
+    {"name": "lots", "description": "Lots for sale and the bids on them. Only the owner may change a lot."},
+    {"name": "health", "description": "Is the server alive?"},
+]
 
-def small_path(path: Path) -> Path:
-    """uploads/avatars/abc.png -> uploads/avatars/abc-small.png"""
-    return path.with_name(f"{path.stem}-small{path.suffix}")
-
-
-def make_thumbnail(path: Path) -> None:
-    try:
-        with Image.open(path) as image:
-            image.thumbnail(SMALL)          # keeps the shape: 300 x 200 becomes 64 x 43
-            image.save(small_path(path))
-    except OSError:
-        # Starts like a picture, but the rest is broken. The client got 200 long ago,
-        # so there is nobody to tell: no small copy, ?size=small gives the full file.
-        print(f"thumbnail failed: {path.name}")
+app = FastAPI(title=settings.app_name, version="1.0.0", description=DESCRIPTION, openapi_tags=TAGS)
 ```
 
-- [ ] In `app/routers/users.py`, `upload_avatar` gets one more parameter, `tasks: BackgroundTasks`, and three changes at the end:
+Give `/health` the tag too: `@app.get("/health", tags=["health"])`.
+
+- [ ] Write a docstring for **every** route. FastAPI shows it in `/docs` under the route:
 
 ```python
-def upload_avatar(file: UploadFile, session: SessionDep, user: CurrentUser, tasks: BackgroundTasks):
+@router.get("/{lot_id}", response_model=LotOut)
+def get_lot(lot_id: int, session: SessionDep):
+    """One lot."""
     ...
-    if user.avatar:
-        (avatar_dir() / user.avatar).unlink(missing_ok=True)
-        small_path(avatar_dir() / user.avatar).unlink(missing_ok=True)      # new
-    user.avatar = name
-    tasks.add_task(make_thumbnail, avatar_dir() / name)                     # new: runs after the answer is sent
-    session.commit()
+
+
+@router.patch("/{lot_id}", response_model=LotOut)
+def change_lot(lot_id: int, payload: LotPatch, session: SessionDep, user: CurrentUser):
+    """Change the title or the start price. Owner only; send only the fields that change."""
     ...
 ```
 
-- [ ] `get_avatar` gets a `size`:
+- [ ] `pytest tests/test_14_docs_logs.py -k "version or tags or every_route"`: 3 passed. The third test lists every route that still has no docstring.
+
+> **Что писать в docstring.** Одно-два предложения для человека, который будет вызывать маршрут: что он делает и кому можно. Не «функция получает лот из базы», а «Один лот». Как он устроен внутри, клиенту неважно.
+
+## Part B. Examples and errors (20 min)
+
+- [ ] In `app/schemas.py`, give the bodies an example. Swagger puts it into «Try it out», so nobody has to guess the fields:
 
 ```python
-@router.get("/{user_id}/avatar")
-def get_avatar(user_id: int, session: SessionDep, viewer: CurrentUser, size: Literal["full", "small"] = "full"):
-    owner = session.get(User, user_id)
-    if owner is None or not owner.avatar:
-        raise HTTPException(404, "No avatar")
-    path = avatar_dir() / owner.avatar
-    if size == "small" and small_path(path).exists():      # not made yet: give the full one
-        path = small_path(path)
-    return FileResponse(path)
-```
-
-Imports: `from typing import Literal`, `BackgroundTasks` from `fastapi`, `make_thumbnail` and `small_path` from `app.tasks`.
-
-- [ ] `pytest tests/test_13_background_limits.py -k "avatar or size"`: 3 passed
-
-> **Что делает `BackgroundTasks`.** `tasks.add_task(функция, аргументы)` ничего не запускает сразу. FastAPI сначала отправляет ответ клиенту, а потом вызывает функцию. Клиент получает 200 и не ждёт, пока Pillow уменьшает картинку.
->
-> **Почему `try` и `print`.** Когда задача работает, ответ уже ушёл. Ошибку в фоновой задаче клиент не увидит, а сервер увидит только в своём логе. Поэтому задача сама решает, что делать, если что-то сломалось.
-
-## Part B. Notifications (25 min)
-
-When someone makes an action on your item (a bid on your lot, a vote in your poll, an update on your order, a ticket in your queue), you get a notification.
-
-- [ ] In `app/models.py`:
-
-```python
-class Notification(Base):
-    __tablename__ = "notifications"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)     # who will read it
-    text: Mapped[str]
-```
-
-- [ ] `alembic revision --autogenerate -m "add notifications"`, `alembic upgrade head`.
-
-- [ ] In `app/schemas.py`:
-
-```python
-class NotificationOut(BaseModel):
-    id: int
-    text: str
-```
-
-- [ ] In `app/tasks.py`, one more function:
-
-```python
-from app.database import SessionLocal
-from app.models import Notification
-
-
-def notify(user_id: int, text: str) -> None:
-    # The request's session is already closed when this runs: open a new one.
-    with SessionLocal() as session:
-        session.add(Notification(user_id=user_id, text=text))
-        session.commit()
-```
-
-- [ ] In your router for items, the route that creates an action gets `tasks: BackgroundTasks` and two lines before `return`. The auction version, use your own names:
-
-```python
-@router.post("/{lot_id}/bids", response_model=BidOut, status_code=201)
-def create_bid(lot_id: int, payload: BidIn, session: SessionDep, user: CurrentUser, tasks: BackgroundTasks):
-    lot = find_lot(session, lot_id)
+class UserIn(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",                             # a body with "role" gets 422
+        json_schema_extra={"examples": [{"name": "aida", "password": "kilc-2026-pass", "display_name": "Aida"}]},
+    )
     ...
-    if lot.owner_id != user.id:
-        tasks.add_task(notify, lot.owner_id, f"{user.name} bid {bid.amount} on {lot.title}")
-    return bid_out(bid)
+
+
+class LotIn(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"title": "Old bike", "start_price": 5000}]})
+    ...
+
+
+class BidIn(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"examples": [{"amount": 6000}]})
+    ...
 ```
 
-The text must have the name of the user who did it. The rest is up to you: `"aida voted plov in Pizza or plov?"`, `"aida added a ticket to Dentist"`.
+The example for your item must have the same fields as `NEW_ITEM` in `service.py`.
 
-- [ ] In `app/routers/users.py`, a route to read them, newest first:
+- [ ] List the errors each route can give, with `responses=`. 422 and 200 are there by themselves; the rest you add:
 
 ```python
-@router.get("/me/notifications", response_model=list[NotificationOut])
-def my_notifications(session: SessionDep, user: CurrentUser):
-    stmt = select(Notification).where(Notification.user_id == user.id).order_by(Notification.id.desc())
-    return session.scalars(stmt).all()
+@router.get("/{lot_id}", response_model=LotOut, responses={404: {"description": "No lot with this id"}})
+
+@router.patch(
+    "/{lot_id}", response_model=LotOut,
+    responses={403: {"description": "Not your lot"}, 404: {"description": "No lot with this id"}},
+)
 ```
 
-- [ ] `pytest tests/test_13_background_limits.py -k "notification"`: 5 passed
+At least: 404 on get, patch and delete of an item; 403 on patch and delete; 409 on `POST /users`; 401 and 429 on `POST /auth/token`. More is better: 413 and 415 on the avatar, 403 on admin routes.
 
-> **Почему новая сессия в `notify`.** Сессия запроса (`SessionDep`) закрывается вместе с запросом, до того как запустится фоновая задача. Поэтому задаче передают только простые значения (`lot.owner_id`, текст), а не объекты из базы, и она открывает свою сессию.
->
-> **Почему не уведомляем самого себя.** Вы и так знаете, что сделали ставку на свой лот.
+- [ ] `?offset=` was replaced by `?after=` in lab 25. Mark it old: `offset: Annotated[int, Query(ge=0, deprecated=True)] = 0`. Swagger crosses it out.
 
-## Part C. A rate limiter (15 min)
+- [ ] `pytest tests/test_14_docs_logs.py -k "example or described"`: 8 passed (after part C; the tests look for `/api/v1` addresses)
 
-- [ ] In `app/config.py` (and `.env.example`: `LOGIN_ATTEMPTS=5`, `ACTIONS_PER_MINUTE=30`):
+## Part C. /api/v1 (15 min)
+
+One day you will change the API in a way that breaks old clients: rename a field, remove a route. Then the new version lives at `/api/v2`, and `/api/v1` keeps working for the apps nobody has updated yet. For that, the version has to be in the address from the start.
+
+- [ ] In `app/main.py`, replace the four `include_router` lines:
 
 ```python
-    login_attempts: int = 5               # failed logins per minute for one name from one address
-    actions_per_minute: int = 30          # new actions per minute for one user
+API = "/api/v1"
+
+for router in (users.router, auth.router, lots.router, ws.router):
+    app.include_router(router, prefix=API)
+    app.include_router(router, include_in_schema=False)      # old addresses keep working for old clients
 ```
 
-- [ ] Make a new file `app/limits.py`:
+- [ ] In `app/deps.py`: `OAuth2PasswordBearer(tokenUrl="api/v1/auth/token")`, or the Authorize button calls the old address.
+
+- [ ] `pytest tests/test_14_docs_logs.py -k "v1 or old_addresses or Authorize or example or described"`: 12 passed
+
+> **Почему старые адреса остались.** Ваш Bruno, тесты прошлых лаб и чужие клиенты ходят на `/lots`. Если их убрать, всё это сломается в один день. Правило: новое добавляем рядом, старое помечаем и убираем потом, когда им никто не пользуется. `include_in_schema=False` прячет старые адреса из `/docs`, но они работают.
+
+## Part D. Logs (30 min)
+
+- [ ] In `app/config.py`: `log_level: str = "INFO"`, and `LOG_LEVEL=INFO` in `.env.example`.
+
+- [ ] Make a new file `app/logs.py`:
 
 ```python
-"""Rate limits kept in memory: a list of hit times for every key."""
-import math
+"""Logs as JSON lines: one line per event, each with the id of its request."""
+import json
+import logging
+from contextvars import ContextVar
+
+request_id: ContextVar[str] = ContextVar("request_id", default="-")
+log = logging.getLogger("app")
+
+
+class AddRequestId(logging.Filter):
+    """Writes the id of the current request into every record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id.get()
+        return True
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        data = {
+            "time": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+            "level": record.levelname,
+            "message": record.getMessage(),
+            "request_id": getattr(record, "request_id", "-"),
+        }
+        if record.exc_info:
+            data["error"] = self.formatException(record.exc_info)
+        return json.dumps(data, ensure_ascii=False)
+
+
+def setup_logging(level: str) -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    log.handlers = [handler]
+    log.filters = [AddRequestId()]
+    log.setLevel(level)
+```
+
+- [ ] In `app/main.py`, turn it on before `app = FastAPI(...)`, and add a middleware after it. A middleware runs around every request:
+
+```python
 import time
-from collections import defaultdict, deque
+from uuid import uuid4
 
-from app.config import settings
+from app.logs import log, request_id, setup_logging
 
+setup_logging(settings.log_level)
 
-class RateLimiter:
-    """At most `times` hits for one key in any `seconds` window."""
+...
 
-    def __init__(self, times: int, seconds: float):
-        self.times = times
-        self.seconds = seconds
-        self.hits: dict[str, deque[float]] = defaultdict(deque)
-
-    def wait(self, key: str) -> int:
-        """0 if the key may go on, else how many seconds to wait."""
-        now = time.monotonic()
-        hits = self.hits[key]
-        while hits and hits[0] <= now - self.seconds:      # forget hits older than the window
-            hits.popleft()
-        if len(hits) < self.times:
-            return 0
-        return math.ceil(hits[0] + self.seconds - now)
-
-    def hit(self, key: str) -> None:
-        self.hits[key].append(time.monotonic())
-
-    def reset(self, key: str) -> None:
-        self.hits.pop(key, None)
-
-
-login_limiter = RateLimiter(settings.login_attempts, 60)
-action_limiter = RateLimiter(settings.actions_per_minute, 60)
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    rid = request.headers.get("X-Request-ID", "")
+    if not rid or len(rid) > 64:
+        rid = uuid4().hex
+    request_id.set(rid)
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        log.exception("unhandled error in %s %s", request.method, request.url.path)
+        response = JSONResponse(status_code=500, content={"detail": "Internal server error", "request_id": rid})
+    ms = round((time.perf_counter() - start) * 1000)
+    log.info("%s %s %s %d ms", request.method, request.url.path, response.status_code, ms)
+    response.headers["X-Request-ID"] = rid
+    return response
 ```
 
-- [ ] `pytest tests/test_13_background_limits.py -k "window"`: 1 passed
-
-> **Как это работает.** Для каждого ключа (например, `"user:7"`) хранится очередь времён. Перед запросом выбрасываем всё, что старше 60 секунд, и считаем, сколько осталось. Если уже 30, ждать надо, пока не «выпадет» самое старое: это и есть `Retry-After`.
->
-> **`time.monotonic()`, а не `time.time()`.** Часы компьютера можно перевести назад. `monotonic` только растёт, поэтому окно не сломается.
-
-## Part D. Lock the login after 5 failures (15 min)
-
-- [ ] In `app/routers/auth.py`, `login` gets `request: Request` and the limiter:
+- [ ] In `app/routers/auth.py`, a failed login is a warning. The name only:
 
 ```python
-@router.post("/token", response_model=Token)
-def login(request: Request, form: Annotated[OAuth2PasswordRequestForm, Depends()], session: SessionDep):
-    key = f"{request.client.host}:{form.username}"      # one address trying one name
-    wait = login_limiter.wait(key)
-    if wait:
-        raise HTTPException(429, f"Too many failed logins, try again in {wait} s", headers={"Retry-After": str(wait)})
-    user = session.scalar(select(User).where(User.name == form.username))
-    if user is None or not verify_password(form.password, user.password_hash):
-        login_limiter.hit(key)                          # only failed logins count
-        raise HTTPException(401, "Incorrect username or password", headers={"WWW-Authenticate": "Bearer"})
-    login_limiter.reset(key)
-    return new_pair(session, user)
+        log.warning("failed login for %s", form.username)        # the name, never the password
 ```
 
-Imports: `Request` from `fastapi`, `login_limiter` from `app.limits`.
-
-- [ ] `pytest tests/test_13_background_limits.py -k "login or locked or per_name"`: 4 passed
-
-> **Почему 429 даже с правильным паролем.** Иначе бот перебирал бы пароли дальше: на неверный получал бы 429, а на верный 200, и сразу узнал бы пароль. Пока блокировка не прошла, ответ один и тот же.
->
-> **Почему ключ из адреса и имени.** Только по имени: любой может запереть чужой аккаунт, набрав 5 неверных паролей. Только по адресу: в колледже весь класс выходит в интернет с одного адреса, и один ученик запер бы всех.
-
-## Part E. Actions per minute (10 min)
-
-- [ ] In `app/deps.py`, at the end:
-
-```python
-def limit_actions(user: CurrentUser) -> User:
-    key = f"user:{user.id}"
-    wait = action_limiter.wait(key)
-    if wait:
-        raise HTTPException(429, "Too many requests, slow down", headers={"Retry-After": str(wait)})
-    action_limiter.hit(key)
-    return user
-
-
-LimitedUser = Annotated[User, Depends(limit_actions)]
-```
-
-Import: `from app.limits import action_limiter`.
-
-- [ ] In the route that creates an action, change `user: CurrentUser` to `user: LimitedUser` (and import `LimitedUser`). That is all: the check runs before the route.
-
-- [ ] `pytest tests/test_13_background_limits.py`: 15 passed
+- [ ] `pytest tests/test_14_docs_logs.py`: 22 passed
 - [ ] `pytest`: everything passes
 
-> **Только на запись.** Чтение (`GET`) не ограничиваем: оно дешёвое. Ограничиваем то, что пишет в базу и рассылает уведомления.
+> **Что такое request_id.** Сервер обслуживает сотни запросов одновременно, и их строки в логе перемешаны. У всех строк одного запроса одинаковый `request_id`, поэтому их легко найти. Пользователь, получивший 500, присылает вам свой `request_id`, и вы находите в логе ошибку с полным traceback.
 >
-> **Где живёт счётчик.** В памяти процесса. Перезапустили сервер, и счётчики обнулились. Для учебного сервера на одном процессе этого хватает.
+> **Зачем JSON.** Строку `{"level": "WARNING", "message": ...}` читает и человек, и программа. Render, Grafana и другие сервисы умеют искать по полям: все `ERROR` за час, все строки одного запроса.
+>
+> **Чего нет в логе.** Паролей, токенов, содержимого `.env`. Лог читают многие, иногда хранят годами. Тест `test_tokens_are_not_logged` это проверяет.
 
-## Try it in /docs (10 min)
+## Try it (10 min)
 
-- [ ] Log in 6 times with a wrong password in `POST /auth/token`. Look at the 6th answer: the status and the `retry-after` header.
-- [ ] Sign up a second user, make an action on your first user's item, then read `GET /users/me/notifications` as the first user.
-- [ ] Upload a big photo (a phone photo, under 1 MB) and open `avatar_url?size=small` in Bruno.
+- [ ] `fastapi dev app/main.py` and open `/docs`. Read it as if it were someone else's API: is it clear?
+- [ ] Watch the terminal while you click in `/docs`: one JSON line per request.
+- [ ] Log in with a wrong password and find the `WARNING` line.
+- [ ] Your API is on Render? Push this lab to the branch Render deploys, open **Logs** in the Render dashboard, and find your requests there.
 
-## Hand in by Tue 08.12, 23:59
+## Hand in by Fri 11.12, 23:59
 
 - [ ] `REPORT.md` filled in
 - [ ] `pytest`: everything passes
-- [ ] Commit, push, open a PR from `background`, read your own **Files changed**, merge
+- [ ] Commit, push, open a PR from `docs-logs`, read your own **Files changed**, merge

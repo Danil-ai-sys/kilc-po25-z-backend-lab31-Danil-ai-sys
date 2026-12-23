@@ -1,43 +1,35 @@
-# Report, lab 29
+# Report, lab 31
 
 **Name: Sobar Danil**
 **Group: PO 25-Z**
 
 ## PR
 
-- My `background` PR: https://github.com/Danil-ai-sys/kilc-po25-z-backend-lab29-Danil-ai-sys/pull/1
+- My `docs-logs` PR:
 
-## Requests in /docs
+## Logs
 
-| # | Request | Status |
-|---|---|---|
-| 1 | `POST /auth/token` with a wrong password, 5 times. The 5th answer | 401 |
-| 2 | The same once more. The 6th answer | 429 |
-| 3 | Right away, the right password | 429 |
-| 4 | The other user makes an action on your item. `GET /users/me/notifications` as you | 200 |
-| 5 | `GET` your `avatar_url` with `?size=small` | 200 |
-| 6 | `GET` your `avatar_url` with `?size=huge` | 422 |
+Copy here one log line of a normal request and the line of a failed login (from your terminal or from Render **Logs**):
 
-What was in the `retry-after` header on line 2? What does the number mean?
+```
+{"time": "2026-12-23T08:38:28", "level": "INFO", "message": "GET /health 200 29 ms", "request_id": "fd8dab7333064d69800bd37e2f8c2f8e"}
+{"time": "2026-12-23T08:38:28", "level": "WARNING", "message": "failed login for aida", "request_id": "ba3ccf240c6f43248e65e5bc30b2f7cb"}
+```
 
-60: the number of seconds to wait before the next login attempt for this name from this address.
+Send `GET /api/v1/users/me` without a token. What status, and what `request_id` came back in the `X-Request-ID` header? Find the log line with the same id and copy it:
 
-## Background tasks
+Status 401, `request_id`: `d2735d90c032440eae1e45775a7af6b3`.
 
-Why does `notify` open its own session instead of using the route's `session`? One sentence.
+```
+{"time": "2026-12-23T08:38:28", "level": "INFO", "message": "GET /api/v1/users/me 401 1 ms", "request_id": "d2735d90c032440eae1e45775a7af6b3"}
+```
 
-The request's session is already closed when the background task runs, so the task must open a new one.
+Why must a password or a token never be in the log? One sentence.
 
-Name one more slow job in your service that could run in the background. One sentence.
+Many people read logs and they are kept for a long time, so anyone who sees them could log in as that user.
 
-Sending an email to the previous highest bidder when someone places a higher bid.
+## Versions
 
-## Limits
+You want to rename the field `display_name` to `nickname`. Old phone apps still send `display_name`. What do you do so that they keep working? Two sentences.
 
-A bot tries 1000 passwords for the user `aida`. With your code, how many tries can it make in one hour? Show the sum.
-
-From one address: 5 failed tries per minute x 60 minutes = 300 tries in one hour, so it cannot try all 1000.
-
-Why is the login key the address and the name together, not only one of them? One sentence.
-
-With the name only anyone could lock another person's account, and with the address only one person could lock everybody who shares that address.
+I add `nickname` in a new `/api/v2` and keep `/api/v1` working with `display_name`, both using the same database field. The old version is marked deprecated and removed only when no app uses it any more.
