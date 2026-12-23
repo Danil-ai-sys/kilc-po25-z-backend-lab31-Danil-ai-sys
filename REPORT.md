@@ -5,7 +5,7 @@
 
 ## PR
 
-- My `docs-logs` PR:
+- My `docs-logs` PR: https://github.com/Danil-ai-sys/kilc-po25-z-backend-lab31-Danil-ai-sys/pull/1
 
 ## Logs
 
